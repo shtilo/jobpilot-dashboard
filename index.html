@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>JobPilot</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1c2330;--mut:#667085;--line:#e3e6ec;--acc:#0b6e69;--acc2:#e6f3f2;--bad:#b42318;--warn:#b54708;--ok:#067647}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--ink);color:#fff;padding:12px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+header h1{font-size:18px;margin:0;letter-spacing:.3px}
+header .sp{flex:1}
+#runinfo{font-size:13px;color:#c9d1dc}
+#runinfo a{color:#9be3dd}
+nav{display:flex;overflow-x:auto;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+nav button{flex:none;border:0;background:none;padding:12px 14px;font:inherit;color:var(--mut);border-bottom:3px solid transparent;cursor:pointer}
+nav button.on{color:var(--acc);border-color:var(--acc);font-weight:600}
+main{max-width:980px;margin:0 auto;padding:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+h2{font-size:16px;margin:0 0 10px}
+h3{font-size:14px;margin:14px 0 6px}
+p.h{color:var(--mut);font-size:13px;margin:4px 0 10px}
+input,select,textarea{font:inherit;width:100%;padding:9px 10px;border:1px solid #cfd4dc;border-radius:8px;background:#fff;color:var(--ink)}
+textarea{min-height:110px;resize:vertical}
+label{display:block;font-size:13px;color:var(--mut);margin:8px 0 3px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:4px 12px}
+.btn{font:inherit;border:1px solid var(--acc);background:var(--acc);color:#fff;border-radius:8px;padding:9px 14px;cursor:pointer;font-weight:600}
+.btn.s{background:#fff;color:var(--acc)}
+.btn.x{background:#fff;color:var(--bad);border-color:#f0c2bd}
+.btn.sm{padding:5px 9px;font-size:13px;font-weight:500}
+.btn:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.row.in>*{flex:1;min-width:140px}
+.pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;background:#eef0f4;color:#475467;white-space:nowrap}
+.pill.applied,.pill.already_applied{background:#dcfae6;color:var(--ok)}
+.pill.check,.pill.needs_answers,.pill.dry_run{background:#fef0c7;color:var(--warn)}
+.pill.needs_you,.pill.failed{background:#fee4e2;color:var(--bad)}
+.pill.queued{background:var(--acc2);color:var(--acc)}
+.job{border-top:1px solid var(--line);padding:10px 0}
+.job:first-child{border-top:0}
+.job .t{font-weight:600;word-break:break-word}
+.job .m{font-size:13px;color:var(--mut);word-break:break-word}
+.job a{color:var(--acc)}
+pre{background:#101828;color:#d5dbe5;padding:10px;border-radius:8px;font-size:12px;overflow:auto;white-space:pre-wrap;word-break:break-word;max-height:300px}
+.stats{display:flex;gap:10px;flex-wrap:wrap}
+.stat{background:var(--acc2);border-radius:10px;padding:8px 14px;min-width:92px}
+.stat b{display:block;font-size:20px;color:var(--acc)}
+.stat span{font-size:12px;color:var(--mut)}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:8px;display:none;max-width:92vw;z-index:9}
+#toast.err{background:var(--bad)}
+table{width:100%;border-collapse:collapse}
+td{padding:4px 4px 4px 0;vertical-align:top}
+.hide{display:none}
+img.shot{max-width:100%;border:1px solid var(--line);border-radius:8px;margin-top:8px}
+.badge{background:var(--bad);color:#fff;border-radius:99px;padding:0 7px;font-size:12px;margin-left:4px}
+</style>
+</head>
+<body>
+<header><h1>JobPilot</h1><span id="runinfo"></span><span class="sp"></span>
+ <button class="btn sm" id="runbtn" onclick="runNow()">Run now</button>
+ <button class="btn sm s" onclick="loadAll()">Refresh</button></header>
+<nav id="nav"></nav>
+<main id="main"></main>
+<div id="toast"></div>
+<script>
+'use strict';
+const TABS = [['queue','Add & queue'],['history','History'],['questions','Questions'],['answers','Profile & answers'],['logins','Logins'],['settings','Settings']];
+const WF = 'apply.yml';
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = t => t ? new Date(t * 1000).toLocaleString([], {dateStyle:'medium', timeStyle:'short'}) : '';
+const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '#';
+let cfg = {}, S = {tab:'queue', jobs:[], pending:[], state:{runs:[]}, bank:null, bankSha:null, settings:null, settingsSha:null, inbox:0, vault:null, vaultSha:null, rvault:null, branch:'main', local:{}, filter:'', q:'', open:{}};
+try { cfg = JSON.parse(localStorage.getItem('jobpilot_cfg') || '{}'); } catch (e) {}
+
+function toast(msg, err) { const t = $('toast'); t.textContent = msg; t.className = err ? 'err' : ''; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', err ? 7000 : 3000); }
+
+// ---------- GitHub API ----------
+const b64e = s => { const b = typeof s === 'string' ? new TextEncoder().encode(s) : new Uint8Array(s); let x = ''; for (let i = 0; i < b.length; i += 0x8000) x += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(x); };
+const b64bytes = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0));
+const b64d = s => new TextDecoder().decode(b64bytes(s));
+const enc = p => p.split('/').map(encodeURIComponent).join('/');
+async function gh(method, path, body, accept) {
+  const r = await fetch('https://api.github.com' + path, { method, cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + cfg.token, Accept: accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+    body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 404) return null;
+  if (!r.ok) { let m = r.status + ''; try { m += ' ' + (await r.json()).message; } catch (e) {} const er = new Error(m); er.status = r.status; throw er; }
+  if (r.status === 204) return {};
+  return accept && accept.includes('raw') ? r : r.json();
+}
+const repo = () => '/repos/' + cfg.repo;
+async function getRaw(path) { const r = await gh('GET', repo() + '/contents/' + enc(path), null, 'application/vnd.github.raw+json'); return r ? r.text() : null; }
+async function getJson(path, dflt) { const t = await getRaw(path); if (t == null) return dflt; try { return JSON.parse(t); } catch (e) { return dflt; } }
+async function getFile(path) {   // -> {text, sha} for files the dashboard edits
+  const r = await gh('GET', repo() + '/contents/' + enc(path));
+  if (!r) return { text: null, sha: null };
+  const text = r.content ? b64d(r.content) : await getRaw(path);
+  return { text, sha: r.sha };
+}
+async function putFile(path, content64, sha, msg) {
+  const body = { message: msg || 'dashboard: update ' + path, content: content64, branch: S.branch };
+  if (sha) body.sha = sha;
+  try { return (await gh('PUT', repo() + '/contents/' + enc(path), body)).content.sha; }
+  catch (e) {
+    if (e.status !== 409 && e.status !== 422) throw e;
+    const cur = await gh('GET', repo() + '/contents/' + enc(path));
+    if (cur && cur.sha) body.sha = cur.sha; else delete body.sha;
+    return (await gh('PUT', repo() + '/contents/' + enc(path), body)).content.sha;
+  }
+}
+const inboxOp = op => putFile('data/inbox/' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.json', b64e(JSON.stringify(op)), null, 'dashboard: ' + op.op);
+
+// ---------- vault crypto (same format as jobpilot/vault.py) ----------
+async function vkey(pass, salt) {
+  const km = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 200000, hash: 'SHA-256' }, km, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function vEncrypt(obj, pass) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await vkey(pass, salt), new TextEncoder().encode(JSON.stringify(obj)));
+  return { v: 1, salt: b64e(salt), iv: b64e(iv), ct: b64e(ct) };
+}
+async function vDecrypt(blob, pass) {
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64bytes(blob.iv) }, await vkey(pass, b64bytes(blob.salt)), b64bytes(blob.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+
+// ---------- load ----------
+async function loadAll() {
+  if (!cfg.repo || !cfg.token) return render();
+  try {
+    const info = await gh('GET', repo());
+    if (!info) throw new Error('Repository not found. Check the name and that the token can access it.');
+    S.branch = info.default_branch || 'main';
+    const [jobs, q, st, bank, set, inbox] = await Promise.all([
+      getJson('data/jobs.json', { jobs: [] }), getJson('data/questions.json', { pending: [] }), getJson('data/state.json', { runs: [] }),
+      getFile('data/bank.json'), getFile('data/settings.json'), gh('GET', repo() + '/contents/data/inbox')]);
+    S.jobs = jobs.jobs || []; S.pending = q.pending || []; S.state = st;
+    S.bank = bank.text ? JSON.parse(bank.text) : { profile: {}, answers: [], exact: {} }; S.bankSha = bank.sha;
+    S.bank.profile = S.bank.profile || {}; S.bank.answers = S.bank.answers || []; S.bank.exact = S.bank.exact || {};
+    S.settings = set.text ? JSON.parse(set.text) : {}; S.settingsSha = set.sha;
+    S.inbox = Array.isArray(inbox) ? inbox.filter(f => f.name.endsWith('.json')).length : 0;
+    if (!S.inbox) S.local = {};
+    S.connected = true;
+    render(); runInfo();
+  } catch (e) { S.connected = false; render(); toast('Could not load: ' + e.message, true); }
+}
+async function runInfo() {
+  try {
+    const r = await gh('GET', repo() + '/actions/workflows/' + WF + '/runs?per_page=1');
+    const w = r && r.workflow_runs && r.workflow_runs[0];
+    if (!w) { $('runinfo').textContent = 'no runs yet'; return; }
+    const st = w.status === 'completed' ? (w.conclusion === 'success' ? 'finished' : w.conclusion) : 'running now';
+    $('runinfo').innerHTML = 'Last run: ' + esc(st) + ', ' + esc(new Date(w.created_at).toLocaleString([], {dateStyle:'medium', timeStyle:'short'})) + ' · <a target="_blank" rel="noopener" href="' + esc(safeUrl(w.html_url)) + '">details</a>';
+  } catch (e) { $('runinfo').textContent = ''; }
+}
+async function runNow(ids) {
+  if (!S.connected) return;
+  try {
+    await gh('POST', repo() + '/actions/workflows/' + WF + '/dispatches', { ref: S.branch, inputs: { only: (ids || []).join(',') } });
+    toast('Run started. It takes a few minutes, then press Refresh.'); setTimeout(runInfo, 6000);
+  } catch (e) { toast('Could not start the run: ' + e.message, true); }
+}
+
+// ---------- render ----------
+function render() {
+  $('nav').innerHTML = TABS.map(([k, n]) => '<button class="' + (S.tab === k ? 'on' : '') + '" onclick="go(\'' + k + '\')">' + n + (k === 'questions' && S.pending.length ? '<span class="badge">' + S.pending.length + '</span>' : '') + '</button>').join('');
+  $('runbtn').disabled = !S.connected;
+  if (!S.connected) return $('main').innerHTML = viewConnect();
+  $('main').innerHTML = ({ queue: viewQueue, history: viewHistory, questions: viewQuestions, answers: viewAnswers, logins: viewLogins, settings: viewSettings })[S.tab]();
+  if (S.tab === 'logins' && !S.vault) loadVault();
+  if (S.tab === 'settings') loadCron();
+}
+function go(t) { S.tab = t; render(); }
+
+function viewConnect() {
+  return '<div class="card"><h2>Connect to your JobPilot repository</h2><p class="h">Saved only in this browser. Do this once per device.</p>' +
+    '<label>Repository (owner/name)</label><input id="c_repo" placeholder="yourname/jobpilot" value="' + esc(cfg.repo || 'shtilo/jobpilot') + '">' +
+    '<label>GitHub token (fine-grained, this repository only)</label><input id="c_token" type="password" value="' + esc(cfg.token) + '">' +
+    '<label>Vault key (the same text you saved as the VAULT_KEY secret)</label><input id="c_vault" type="password" value="' + esc(cfg.vault) + '">' +
+    '<div class="row"><button class="btn" onclick="connect()">Connect</button></div></div>';
+}
+function connect() {
+  cfg = { repo: $('c_repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, ''), token: $('c_token').value.trim(), vault: $('c_vault').value };
+  localStorage.setItem('jobpilot_cfg', JSON.stringify(cfg)); S.vault = null; loadAll();
+}
+function disconnect() { if (confirm('Remove the token and vault key from this browser?')) { localStorage.removeItem('jobpilot_cfg'); cfg = {}; S.connected = false; S.vault = null; render(); } }
+
+function counts() { const c = {}; S.jobs.forEach(j => c[j.status] = (c[j.status] || 0) + 1); return c; }
+function jobRow(j) {
+  const loc = S.local[j.id], open = S.open[j.id];
+  let h = '<div class="job"><div class="t"><span class="pill ' + esc(j.status) + '">' + esc(j.status.replace('_', ' ')) + '</span> ' + esc(j.title || j.url) + '</div>' +
+    '<div class="m">' + esc(j.company) + (j.ats ? ' · ' + esc(j.ats) : '') + ' · tried ' + (j.attempts || 0) + '×' + (j.applied_at ? ' · applied ' + esc(fmt(j.applied_at)) : j.last_attempt ? ' · last try ' + esc(fmt(j.last_attempt)) : ' · added ' + esc(fmt(j.added))) + '</div>' +
+    (j.message ? '<div class="m">' + esc(j.message) + '</div>' : '') + (loc ? '<div class="m"><b>' + esc(loc) + ' on the next run</b></div>' : '') +
+    '<div class="row"><a class="btn sm s" target="_blank" rel="noopener" href="' + esc(safeUrl(j.url)) + '">Open job</a>' +
+    '<button class="btn sm s" onclick="tog(' + j.id + ')">' + (open ? 'Hide log' : 'Log') + '</button>';
+  if (!['applied', 'already_applied'].includes(j.status)) h += '<button class="btn sm s" onclick="act(\'requeue\',' + j.id + ')">Retry</button><button class="btn sm s" onclick="act(\'mark_applied\',' + j.id + ')">I applied</button>';
+  if (j.status === 'queued') h += '<button class="btn sm s" onclick="runNow([' + j.id + '])">Run this now</button>';
+  h += '<button class="btn sm x" onclick="act(\'delete\',' + j.id + ')">Delete</button></div>';
+  if (open) h += '<pre>' + esc((j.log || []).join('\n') || 'no log yet') + '</pre><div id="shot' + j.id + '"><button class="btn sm s" onclick="shot(' + j.id + ')">Show last screenshot</button></div>';
+  return h + '</div>';
+}
+function tog(id) { S.open[id] = !S.open[id]; render(); }
+async function shot(id) {
+  try { const r = await gh('GET', repo() + '/contents/data/shots/' + id + '.jpg', null, 'application/vnd.github.raw+json');
+    if (!r) return toast('No screenshot for this job yet', true);
+    $('shot' + id).innerHTML = '<img class="shot" alt="screenshot" src="' + URL.createObjectURL(await r.blob()) + '">';
+  } catch (e) { toast(e.message, true); }
+}
+async function act(op, id) {
+  if (op === 'delete' && !confirm('Delete this job from the list?')) return;
+  try { await inboxOp({ op, ids: [id] }); S.local[id] = { requeue: 'Will retry', mark_applied: 'Will be marked applied', delete: 'Will be deleted', skip: 'Will be skipped' }[op]; S.inbox++; render(); toast('Saved'); }
+  catch (e) { toast(e.message, true); }
+}
+function viewQueue() {
+  const c = counts(), q = S.jobs.filter(j => ['queued', 'needs_answers', 'needs_you', 'failed', 'dry_run'].includes(j.status));
+  const last = (S.state.runs || []).slice(-1)[0];
+  return '<div class="card"><h2>Add jobs</h2><p class="h">Paste one or many job links (any text around them is fine). They are applied to on the next run.</p>' +
+    '<textarea id="urls" placeholder="https://..."></textarea><div class="row"><button class="btn" onclick="addUrls()">Add to queue</button>' +
+    (S.inbox ? '<span class="pill queued">' + S.inbox + ' request(s) waiting for the next run</span>' : '') + '</div></div>' +
+    '<div class="card"><div class="stats">' + [['queued', 'Queued'], ['applied', 'Applied'], ['needs_answers', 'Need answers'], ['needs_you', 'Need you'], ['failed', 'Failed']].map(([k, n]) => '<div class="stat"><b>' + (c[k] || 0) + '</b><span>' + n + '</span></div>').join('') + '</div>' +
+    (last ? '<p class="h">Last run ' + esc(fmt(last.started)) + ': ' + esc(last.summary || '') + '</p>' : '') + '</div>' +
+    '<div class="card"><h2>Open jobs (' + q.length + ')</h2>' + (q.length ? q.map(jobRow).join('') : '<p class="h">Nothing waiting.</p>') + '</div>';
+}
+async function addUrls() {
+  const text = $('urls').value, n = (text.match(/https?:\/\/[^\s<>"']+/g) || []).length;
+  if (!n) return toast('No links found in the text', true);
+  try { await inboxOp({ op: 'add', text }); S.inbox++; $('urls').value = ''; render(); toast(n + ' link(s) sent to the queue'); } catch (e) { toast(e.message, true); }
+}
+function viewHistory() {
+  const c = counts(), by = {};
+  S.jobs.filter(j => ['applied', 'check', 'already_applied'].includes(j.status)).forEach(j => by[j.company || '?'] = (by[j.company || '?'] || 0) + 1);
+  const top = Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const ql = S.q.toLowerCase();
+  const list = S.jobs.filter(j => (!S.filter || j.status === S.filter) && (!ql || (j.title + ' ' + j.company + ' ' + j.url).toLowerCase().includes(ql))).sort((a, b) => (b.last_attempt || b.added || 0) - (a.last_attempt || a.added || 0));
+  return '<div class="card"><h2>History</h2><div class="stats"><div class="stat"><b>' + S.jobs.length + '</b><span>Total jobs</span></div><div class="stat"><b>' + ((c.applied || 0) + (c.check || 0)) + '</b><span>Applied</span></div><div class="stat"><b>' + S.jobs.reduce((a, j) => a + (j.attempts || 0), 0) + '</b><span>Attempts</span></div></div>' +
+    (top.length ? '<h3>Applications per company</h3><p class="h">' + top.map(([k, v]) => esc(k) + ' × ' + v).join(' · ') + '</p>' : '') +
+    '<div class="row in"><select onchange="S.filter=this.value;render()"><option value="">All statuses</option>' + Object.keys(c).sort().map(k => '<option' + (S.filter === k ? ' selected' : '') + ' value="' + esc(k) + '">' + esc(k.replace('_', ' ')) + ' (' + c[k] + ')</option>').join('') + '</select>' +
+    '<input placeholder="Search title, company, link" value="' + esc(S.q) + '" onchange="S.q=this.value;render()"><button class="btn s" style="flex:none" onclick="exportCsv()">Export CSV</button></div></div>' +
+    '<div class="card">' + (list.length ? list.map(jobRow).join('') : '<p class="h">No jobs.</p>') + '</div>';
+}
+function exportCsv() {
+  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""').replace(/^([=+\-@])/, "'$1") + '"';
+  const rows = [['id', 'status', 'company', 'title', 'platform', 'attempts', 'added', 'last_attempt', 'applied_at', 'message', 'url']].concat(S.jobs.map(j => [j.id, j.status, j.company, j.title, j.ats, j.attempts, fmt(j.added), fmt(j.last_attempt), fmt(j.applied_at), j.message, j.url]));
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(q).join(',')).join('\n')], { type: 'text/csv' })); a.download = 'jobpilot_history.csv'; a.click();
+}
+function viewQuestions() {
+  if (!S.pending.length) return '<div class="card"><h2>Questions</h2><p class="h">No open questions. When a form asks something that is not in your profile or answer bank, the job waits and the question shows up here. You answer once and it is reused for every job.</p></div>';
+  return '<div class="card"><h2>Questions waiting for you (' + S.pending.length + ')</h2><p class="h">Answer what you can and save. The waiting jobs go back into the queue on the next run. Leave a box empty to answer it later.</p>' +
+    S.pending.map((q, i) => '<label><b style="color:var(--ink)">' + esc(q.label) + '</b><br>' + esc(q.company || '') + ' · asked ' + (q.times_seen || 1) + '×</label>' +
+      (q.options && q.options.length ? '<select id="q' + i + '"><option value="">Choose…</option>' + q.options.map(o => '<option>' + esc(o) + '</option>').join('') + '</select>' : '<input id="q' + i + '">')).join('') +
+    '<div class="row"><button class="btn" onclick="saveQuestions()">Save answers</button></div></div>';
+}
+async function saveBank(msg) { S.bankSha = await putFile('data/bank.json', b64e(JSON.stringify(S.bank, null, 1)), S.bankSha, msg || 'dashboard: answers'); }
+async function saveQuestions() {
+  let n = 0; const left = [];
+  S.pending.forEach((q, i) => { const v = $('q' + i).value.trim(); if (v) { S.bank.exact[q.qkey] = v; n++; } else left.push(q); });
+  if (!n) return toast('Nothing answered', true);
+  try { await saveBank(); S.pending = left; render(); toast(n + ' answer(s) saved'); } catch (e) { toast(e.message, true); }
+}
+const PF = [['first_name', 'First name'], ['last_name', 'Last name'], ['preferred_name', 'Preferred name'], ['email', 'Email (used for applications and new accounts)'], ['phone', 'Phone with country code, e.g. +2010…'], ['phone_national', 'Phone without country code'], ['phone_country_code', 'Phone country code, e.g. +20'],
+  ['address', 'Street address'], ['address2', 'Address line 2'], ['city', 'City'], ['state', 'State / governorate'], ['postal_code', 'Postal code'], ['country', 'Country'], ['nationality', 'Nationality'],
+  ['linkedin', 'LinkedIn URL'], ['website', 'Website / portfolio'], ['github', 'GitHub'], ['current_company', 'Current company'], ['current_title', 'Current job title']];
+function viewAnswers() {
+  const p = S.bank.profile;
+  return '<div class="card"><h2>Profile</h2><p class="h">Used to fill the standard fields. Email and resume are required before anything is sent.</p><div class="grid">' +
+    PF.map(([k, n]) => '<div><label>' + n + '</label><input id="p_' + k + '" value="' + esc(p[k]) + '"></div>').join('') + '</div>' +
+    '<label>Cover letter text (pasted into cover letter boxes; leave empty to skip)</label><textarea id="p_cover_letter_text">' + esc(p.cover_letter_text) + '</textarea>' +
+    '<h3>Resume</h3><p class="h">Current: ' + (p.resume_file ? '<b>' + esc(p.resume_file) + '</b>' : '<b style="color:var(--bad)">none uploaded</b>') + '</p><input type="file" id="f_resume" accept=".pdf,.doc,.docx">' +
+    '<h3>Cover letter file (optional)</h3><p class="h">Current: ' + esc(p.cover_letter_file || 'none') + '</p><input type="file" id="f_cover" accept=".pdf,.doc,.docx">' +
+    '<div class="row"><button class="btn" onclick="saveAnswers()">Save profile and answers</button></div></div>' +
+    '<div class="card"><h2>Answer bank</h2><p class="h">Fill this once. Left side: words that appear in the question (comma separated). Right side: what to answer. For yes/no and dropdown questions write the choice, e.g. Yes, No, Prefer not to say. Empty answers are ignored.</p>' +
+    '<table id="rules">' + S.bank.answers.map(ruleRow).join('') + '</table><div class="row"><button class="btn s" onclick="addRule()">Add a line</button><button class="btn" onclick="saveAnswers()">Save profile and answers</button></div></div>' +
+    (Object.keys(S.bank.exact).length ? '<div class="card"><h2>Answers you gave to specific questions</h2><table>' + Object.entries(S.bank.exact).map(([k, v]) => '<tr><td style="width:55%">' + esc(k) + '</td><td>' + esc(v) + '</td><td style="width:1%"><button class="btn sm x" data-k="' + esc(k) + '" onclick="delExact(this.dataset.k)">✕</button></td></tr>').join('') + '</table></div>' : '');
+}
+const ruleRow = r => '<tr><td style="width:52%"><input class="rq" value="' + esc(r.q) + '" placeholder="words in the question"></td><td><input class="ra" value="' + esc(r.a) + '" placeholder="your answer"></td></tr>';
+function readRules() { const q = document.querySelectorAll('.rq'), a = document.querySelectorAll('.ra'); return [...q].map((e, i) => ({ q: e.value.trim(), a: a[i].value.trim() })).filter(r => r.q); }
+function addRule() { S.bank.answers = readRules().concat([{ q: '', a: '' }]); readProfile(); const t = $('rules'); t.insertAdjacentHTML('beforeend', ruleRow({ q: '', a: '' })); }
+function readProfile() { PF.forEach(([k]) => S.bank.profile[k] = $('p_' + k).value.trim()); S.bank.profile.cover_letter_text = $('p_cover_letter_text').value.trim(); }
+async function upload(input, key) {
+  const f = input.files[0]; if (!f) return;
+  if (f.size > 5e6) throw new Error('File is larger than 5 MB');
+  const name = f.name.replace(/[^\w.\- ]+/g, '_');
+  const cur = await gh('GET', repo() + '/contents/files/' + enc(name));
+  await putFile('files/' + name, b64e(await f.arrayBuffer()), cur && cur.sha, 'dashboard: upload ' + name);
+  S.bank.profile[key] = name;
+}
+async function saveAnswers() {
+  try { readProfile(); S.bank.answers = readRules(); await upload($('f_resume'), 'resume_file'); await upload($('f_cover'), 'cover_letter_file'); await saveBank('dashboard: profile and answers'); render(); toast('Saved'); }
+  catch (e) { toast(e.message, true); }
+}
+async function delExact(k) { delete S.bank.exact[k]; try { await saveBank(); render(); } catch (e) { toast(e.message, true); } }
+
+// ---------- logins ----------
+async function loadVault() {
+  if (!cfg.vault) return;
+  try {
+    const f = await getFile('data/vault.enc'); S.vaultSha = f.sha;
+    S.vault = f.text ? await vDecrypt(JSON.parse(f.text), cfg.vault) : { logins: [] };
+    S.vault.logins = S.vault.logins || [];
+    const r = await getRaw('data/vault_runner.enc');
+    S.rvault = r ? await vDecrypt(JSON.parse(r), cfg.vault) : { logins: [] };
+    render();
+  } catch (e) { S.vault = null; S.vaultErr = true; $('main').innerHTML = viewLogins(); toast('Vault key does not open the saved logins. Check it under Settings.', true); }
+}
+function viewLogins() {
+  if (!cfg.vault) return '<div class="card"><h2>Logins</h2><p class="h">Add your vault key under Settings first.</p></div>';
+  if (!S.vault) return '<div class="card"><h2>Logins</h2><p class="h">' + (S.vaultErr ? 'The vault key in this browser does not match the saved logins.' : 'Opening…') + '</p></div>';
+  const v = S.vault, r = (S.rvault && S.rvault.logins) || [];
+  return '<div class="card"><h2>Gmail for verification emails</h2><p class="h">Needs a Gmail app password (Google account → 2-Step Verification on → App passwords). Your normal Gmail password does not work here.</p>' +
+    '<div class="grid"><div><label>Gmail address</label><input id="v_gmail" value="' + esc(v.gmail_address) + '"></div><div><label>App password (16 letters)</label><input id="v_gpw" type="password" value="' + esc(v.gmail_app_password) + '"></div>' +
+    '<div><label>Password to use for new accounts (empty = a random strong one per site)</label><input id="v_acc" type="password" value="' + esc(v.account_password) + '"></div></div>' +
+    '<div class="row"><button class="btn" onclick="saveVault()">Save</button></div></div>' +
+    '<div class="card"><h2>Import saved logins</h2><p class="h">Chrome: Settings → Passwords → Export. Edge, Firefox, Bitwarden and LastPass exports work too. The file is read in this browser, encrypted here, and only the encrypted copy is stored. Delete the exported file afterwards.</p>' +
+    '<input type="file" id="v_csv" accept=".csv"><label><input type="checkbox" id="v_all" style="width:auto"> Import everything (default: only job and career sites)</label>' +
+    '<div class="row"><button class="btn" onclick="importCsv()">Import</button></div>' +
+    '<h3>Add one login</h3><div class="row in"><input id="n_host" placeholder="site, e.g. acme.wd3.myworkdayjobs.com"><input id="n_user" placeholder="email / username"><input id="n_pw" type="password" placeholder="password"><button class="btn s" style="flex:none" onclick="addLogin()">Add</button></div></div>' +
+    '<div class="card"><h2>Your logins (' + v.logins.length + ')</h2>' + (v.logins.length ? '<table>' + v.logins.map((c, i) => '<tr><td>' + esc(c.host) + '</td><td>' + esc(c.username) + '</td><td style="width:1%"><button class="btn sm x" onclick="delLogin(' + i + ')">✕</button></td></tr>').join('') + '</table>' : '<p class="h">None yet.</p>') + '</div>' +
+    '<div class="card"><h2>Accounts JobPilot created for you (' + r.length + ')</h2>' + (r.length ? '<table>' + r.map((c, i) => '<tr><td>' + esc(c.host) + '<br><span class="m">' + esc(c.created || '') + '</span></td><td>' + esc(c.username) + '</td><td><button class="btn sm s" onclick="this.outerHTML=\'<code>\'+esc(S.rvault.logins[' + i + '].password)+\'</code>\'">Show password</button></td></tr>').join('') + '</table>' : '<p class="h">None yet.</p>') + '</div>';
+}
+function readVaultForm() { S.vault.gmail_address = $('v_gmail').value.trim(); S.vault.gmail_app_password = $('v_gpw').value.replace(/\s/g, ''); S.vault.account_password = $('v_acc').value; }
+async function saveVault(silent) {
+  try { readVaultForm(); S.vaultSha = await putFile('data/vault.enc', b64e(JSON.stringify(await vEncrypt(S.vault, cfg.vault))), S.vaultSha, 'dashboard: logins'); render(); if (!silent) toast('Saved (encrypted)'); }
+  catch (e) { toast(e.message, true); }
+}
+const hostOf = u => { u = (u || '').trim().toLowerCase(); try { if (u.includes('://')) u = new URL(u).hostname; } catch (e) {} return u.split('/')[0].replace(/^www\./, ''); };
+function putLogin(host, username, password) {
+  host = hostOf(host); if (!host || !password) return false;
+  S.vault.logins = S.vault.logins.filter(c => !(c.host === host && c.username === username)); S.vault.logins.push({ host, username, password }); return true;
+}
+function addLogin() { readVaultForm(); if (!putLogin($('n_host').value, $('n_user').value.trim(), $('n_pw').value)) return toast('Site and password are needed', true); saveVault(); }
+function delLogin(i) { readVaultForm(); S.vault.logins.splice(i, 1); saveVault(); }
+function parseCSV(t) {
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < t.length; i++) { const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true; else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && t[i + 1] === '\n') i++; row.push(cur); cur = ''; if (row.some(x => x !== '')) rows.push(row); row = []; }
+    else cur += c; }
+  row.push(cur); if (row.some(x => x !== '')) rows.push(row); return rows;
+}
+const CAREER = /career|job|workday|icims|taleo|greenhouse|lever\.co|successfactors|sapsf|smartrecruiters|recruit|talent|apply|oraclecloud|jobvite|bamboohr|personio|teamtailor|ashby|workable|hire|hiring|candidate|avature|phenom|eightfold|brassring|ultipro|dayforce|gr8people/i;
+async function importCsv() {
+  const f = $('v_csv').files[0]; if (!f) return toast('Choose the exported CSV file first', true);
+  const all = $('v_all').checked; readVaultForm();
+  const rows = parseCSV(await f.text()); if (rows.length < 2) return toast('The file looks empty', true);
+  const h = rows[0].map(x => x.toLowerCase().trim());
+  const iu = h.findIndex(x => /url|uri|website|origin|host/.test(x)), ip = h.findIndex(x => /pass/.test(x)), ix = h.findIndex((x, i) => i !== iu && i !== ip && /user|login|email/.test(x));
+  if (iu < 0 || ip < 0) return toast('Could not find url and password columns in this file', true);
+  let n = 0, skipped = 0;
+  rows.slice(1).forEach(r => { const url = r[iu] || ''; if (!all && !CAREER.test(url)) { skipped++; return; } if (putLogin(url, (ix >= 0 ? r[ix] : '') || '', r[ip] || '')) n++; });
+  await saveVault(true); toast(n + ' login(s) imported' + (skipped ? ', ' + skipped + ' non-job sites left out' : ''));
+}
+
+// ---------- settings ----------
+let cronInfo = null;
+async function loadCron() {
+  try { const f = await getFile('.github/workflows/' + WF); cronInfo = f; const m = f.text && f.text.match(/cron:\s*"(\d+) (\d+) /);
+    if (m && $('s_time')) { const d = new Date(); d.setUTCHours(+m[2], +m[1], 0, 0); $('s_time').value = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+  } catch (e) {}
+}
+function viewSettings() {
+  const s = S.settings, ck = k => (s[k] === false ? '' : ' checked');
+  return '<div class="card"><h2>Daily schedule</h2><div class="grid"><div><label>Run every day at (your local time)</label><input type="time" id="s_time"></div>' +
+    '<div><label>Most jobs per run</label><input type="number" id="s_cap" min="1" max="40" value="' + esc(s.daily_cap || 10) + '"></div>' +
+    '<div><label>Retries for a failed job</label><input type="number" id="s_att" min="1" max="5" value="' + esc(s.max_attempts || 2) + '"></div></div>' +
+    '<label><input type="checkbox" id="s_on" style="width:auto"' + ck('schedule_enabled') + '> Daily automatic run is on</label>' +
+    '<label><input type="checkbox" id="s_sub" style="width:auto"' + ck('auto_submit') + '> Submit automatically when every required field is answered (off = fill only, as a test)</label>' +
+    '<label>Sites to never automate (comma separated)</label><input id="s_manual" value="' + esc(s.manual_sites || '') + '">' +
+    '<p class="h">GitHub can start a scheduled run up to an hour late.</p><div class="row"><button class="btn" onclick="saveSettings()">Save settings</button></div></div>' +
+    '<div class="card"><h2>This device</h2><p class="h">Connected to ' + esc(cfg.repo) + '</p><label>Vault key</label><input id="s_vault" type="password" value="' + esc(cfg.vault) + '">' +
+    '<div class="row"><button class="btn s" onclick="cfg.vault=$(\'s_vault\').value;localStorage.setItem(\'jobpilot_cfg\',JSON.stringify(cfg));S.vault=null;S.vaultErr=false;toast(\'Vault key saved on this device\')">Save vault key</button><button class="btn x" onclick="disconnect()">Disconnect this device</button></div></div>';
+}
+async function saveSettings() {
+  try {
+    Object.assign(S.settings, { daily_cap: Math.max(1, +$('s_cap').value || 10), max_attempts: Math.max(1, +$('s_att').value || 2), schedule_enabled: $('s_on').checked, auto_submit: $('s_sub').checked, manual_sites: $('s_manual').value.trim() });
+    S.settingsSha = await putFile('data/settings.json', b64e(JSON.stringify(S.settings, null, 1)), S.settingsSha, 'dashboard: settings');
+    const t = $('s_time').value;
+    if (t && cronInfo && cronInfo.text) {
+      const d = new Date(); d.setHours(+t.slice(0, 2), +t.slice(3, 5), 0, 0);
+      const line = 'cron: "' + d.getUTCMinutes() + ' ' + d.getUTCHours() + ' * * *"';
+      const next = cronInfo.text.replace(/cron:\s*"[^"]*"/, line);
+      if (next !== cronInfo.text) { cronInfo.sha = await putFile('.github/workflows/' + WF, b64e(next), cronInfo.sha, 'dashboard: schedule'); cronInfo.text = next; }
+    }
+    toast('Settings saved');
+  } catch (e) { toast(e.message + (String(e.message).includes('workflow') ? ' (the token needs the Workflows permission to change the time)' : ''), true); }
+}
+loadAll();
+</script>
+</body>
+</html>
