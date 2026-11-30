@@ -54,6 +54,12 @@ table{width:100%;border-collapse:collapse}
 td{padding:4px 4px 4px 0;vertical-align:top}
 .hide{display:none}
 img.shot{max-width:100%;border:1px solid var(--line);border-radius:8px;margin-top:8px}
+.fix{background:#fff7e6;border:1px solid #f5d48a;border-radius:8px;padding:7px 10px;margin-top:6px;font-size:13.5px}
+.alert{background:#fee4e2;border:1px solid #f3b4ae;color:#7a271a;border-radius:10px;padding:12px 14px;margin-bottom:14px}
+.alert button{margin-top:8px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#98a2b3;margin-right:6px}
+.dot.on{background:#12b76a;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.35}}
 .badge{background:var(--bad);color:#fff;border-radius:99px;padding:0 7px;font-size:12px;margin-left:4px}
 </style>
 </head>
@@ -66,7 +72,7 @@ img.shot{max-width:100%;border:1px solid var(--line);border-radius:8px;margin-to
 <div id="toast"></div>
 <script>
 'use strict';
-const TABS = [['queue','Add & queue'],['history','History'],['questions','Questions'],['answers','Profile & answers'],['logins','Logins'],['settings','Settings']];
+const TABS = [['queue','Add & queue'],['live','Live'],['history','History'],['questions','Questions'],['answers','Profile & answers'],['logins','Logins'],['settings','Settings']];
 const WF = 'apply.yml';
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -92,7 +98,7 @@ async function gh(method, path, body, accept) {
   return accept && accept.includes('raw') ? r : r.json();
 }
 const repo = () => '/repos/' + cfg.repo;
-async function getRaw(path) { const r = await gh('GET', repo() + '/contents/' + enc(path), null, 'application/vnd.github.raw+json'); return r ? r.text() : null; }
+async function getRaw(path, ref) { const r = await gh('GET', repo() + '/contents/' + enc(path) + (ref ? '?ref=' + ref : ''), null, 'application/vnd.github.raw+json'); return r ? r.text() : null; }
 async function getJson(path, dflt) { const t = await getRaw(path); if (t == null) return dflt; try { return JSON.parse(t); } catch (e) { return dflt; } }
 async function getFile(path) {   // -> {text, sha} for files the dashboard edits
   const r = await gh('GET', repo() + '/contents/' + enc(path));
@@ -161,7 +167,7 @@ async function runNow(ids) {
   if (!S.connected) return;
   try {
     await gh('POST', repo() + '/actions/workflows/' + WF + '/dispatches', { ref: S.branch, inputs: { only: (ids || []).join(',') } });
-    toast('Run started. It takes a few minutes, then press Refresh.'); setTimeout(runInfo, 6000);
+    toast('Run started. Watch it under Live.'); S.liveWait = Date.now(); go('live'); setTimeout(runInfo, 6000);
   } catch (e) { toast('Could not start the run: ' + e.message, true); }
 }
 
@@ -170,9 +176,49 @@ function render() {
   $('nav').innerHTML = TABS.map(([k, n]) => '<button class="' + (S.tab === k ? 'on' : '') + '" onclick="go(\'' + k + '\')">' + n + (k === 'questions' && S.pending.length ? '<span class="badge">' + S.pending.length + '</span>' : '') + '</button>').join('');
   $('runbtn').disabled = !S.connected;
   if (!S.connected) return $('main').innerHTML = viewConnect();
-  $('main').innerHTML = ({ queue: viewQueue, history: viewHistory, questions: viewQuestions, answers: viewAnswers, logins: viewLogins, settings: viewSettings })[S.tab]();
+  clearTimeout(S.liveTimer);
+  $('main').innerHTML = gaps() + ({ queue: viewQueue, live: viewLive, history: viewHistory, questions: viewQuestions, answers: viewAnswers, logins: viewLogins, settings: viewSettings })[S.tab]();
   if (S.tab === 'logins' && !S.vault) loadVault();
   if (S.tab === 'settings') loadCron();
+  if (S.tab === 'live') pollLive();
+}
+function gaps() {   // what stops anything from being sent, said plainly
+  if (!S.bank || S.tab === 'answers') return '';
+  const p = S.bank.profile, m = [];
+  if (!p.email) m.push('your <b>email address</b>');
+  if (!p.resume_file) m.push('your <b>resume</b>');
+  let h = '';
+  if (m.length) h += '<div class="alert"><b>Nothing can be sent yet.</b> The profile is missing ' + m.join(' and ') + '. Queued jobs wait until it is added.<br><button class="btn sm" onclick="go(\'answers\')">Open Profile &amp; answers</button></div>';
+  else if (!p.phone) h += '<div class="fix" style="margin-bottom:14px">Your <b>phone number</b> is empty. Most forms require it, so those jobs will stop and ask. <a href="#" onclick="go(\'answers\');return false">Add it</a></div>';
+  return h;
+}
+async function pollLive() {
+  try {
+    const t = await getRaw('live.json', 'live'); S.live = t ? JSON.parse(t) : null;
+    if (S.live && (S.live.running || S.liveShotFor !== S.live.updated)) {
+      const r = await gh('GET', repo() + '/contents/live.jpg?ref=live', null, 'application/vnd.github.raw+json');
+      if (r) { if (S.liveShot) URL.revokeObjectURL(S.liveShot); S.liveShot = URL.createObjectURL(await r.blob()); S.liveShotFor = S.live.updated; }
+    }
+  } catch (e) {}
+  if (S.tab !== 'live') return;
+  const was = S.liveRunning; S.liveRunning = !!(S.live && S.live.running);
+  if (S.liveRunning) S.liveWait = 0;
+  $('main').innerHTML = gaps() + viewLive();
+  if (was && !S.liveRunning) return loadAll();
+  S.liveTimer = setTimeout(pollLive, 8000);
+}
+function viewLive() {
+  const L = S.live, waiting = S.liveWait && Date.now() - S.liveWait < 180000;
+  if (!L || (!L.running && waiting)) return '<div class="card"><h2><span class="dot' + (waiting ? ' on' : '') + '"></span>' + (waiting ? 'Starting…' : 'Live view') + '</h2><p class="h">' + (waiting ? 'GitHub is starting the run. This takes about a minute.' : 'Nothing is running. Press Run now, or wait for the daily run, and this page shows each step as it happens.') + '</p></div>';
+  const fresh = Date.now() / 1000 - L.updated < 180, on = L.running && fresh;
+  let h = '<div class="card"><h2><span class="dot' + (on ? ' on' : '') + '"></span>' + (on ? 'Working on job ' + L.n + ' of ' + L.total : L.running ? 'Run seems to have stopped' : 'Last run finished') + '</h2>';
+  if (L.job) h += '<div class="t" style="font-weight:600">' + esc(L.job.title) + '</div><div class="m">' + esc(L.job.company) + ' · <a target="_blank" rel="noopener" href="' + esc(safeUrl(L.job.url)) + '">open job</a></div>';
+  if (!L.running) h += '<p class="h">' + esc(L.summary || '') + ' · ' + esc(fmt(L.updated)) + '</p>';
+  if (L.lines && L.lines.length && L.job) h += '<h3>What it is doing</h3><pre>' + esc(L.lines.join('\n')) + '</pre>';
+  if (S.liveShot) h += '<h3>What it sees</h3><img class="shot" alt="current page" src="' + S.liveShot + '"><p class="h">Refreshes every few seconds while a run is going.</p>';
+  h += '</div>';
+  if (L.done && L.done.length) h += '<div class="card"><h2>Finished in this run</h2>' + L.done.map(d => '<div class="job"><div class="t"><span class="pill ' + esc(d.status) + '">' + esc(String(d.status).replace('_', ' ')) + '</span> ' + esc(d.title) + '</div><div class="m">' + esc(d.message) + '</div></div>').join('') + '</div>';
+  return h;
 }
 function go(t) { S.tab = t; render(); }
 
@@ -194,7 +240,7 @@ function jobRow(j) {
   const loc = S.local[j.id], open = S.open[j.id];
   let h = '<div class="job"><div class="t"><span class="pill ' + esc(j.status) + '">' + esc(j.status.replace('_', ' ')) + '</span> ' + esc(j.title || j.url) + '</div>' +
     '<div class="m">' + esc(j.company) + (j.ats ? ' · ' + esc(j.ats) : '') + ' · tried ' + (j.attempts || 0) + '×' + (j.applied_at ? ' · applied ' + esc(fmt(j.applied_at)) : j.last_attempt ? ' · last try ' + esc(fmt(j.last_attempt)) : ' · added ' + esc(fmt(j.added))) + '</div>' +
-    (j.message ? '<div class="m">' + esc(j.message) + '</div>' : '') + (loc ? '<div class="m"><b>' + esc(loc) + ' on the next run</b></div>' : '') +
+    (j.message ? '<div class="m">' + esc(j.message) + '</div>' : '') + (j.fix && !['applied', 'already_applied', 'queued'].includes(j.status) ? '<div class="fix"><b>What to do:</b> ' + esc(j.fix) + '</div>' : '') + (loc ? '<div class="m"><b>' + esc(loc) + ' on the next run</b></div>' : '') +
     '<div class="row"><a class="btn sm s" target="_blank" rel="noopener" href="' + esc(safeUrl(j.url)) + '">Open job</a>' +
     '<button class="btn sm s" onclick="tog(' + j.id + ')">' + (open ? 'Hide log' : 'Log') + '</button>';
   if (!['applied', 'already_applied'].includes(j.status)) h += '<button class="btn sm s" onclick="act(\'requeue\',' + j.id + ')">Retry</button><button class="btn sm s" onclick="act(\'mark_applied\',' + j.id + ')">I applied</button>';
@@ -222,6 +268,7 @@ function viewQueue() {
     '<textarea id="urls" placeholder="https://..."></textarea><div class="row"><button class="btn" onclick="addUrls()">Add to queue</button>' +
     (S.inbox ? '<span class="pill queued">' + S.inbox + ' request(s) waiting for the next run</span>' : '') + '</div></div>' +
     '<div class="card"><div class="stats">' + [['queued', 'Queued'], ['applied', 'Applied'], ['needs_answers', 'Need answers'], ['needs_you', 'Need you'], ['failed', 'Failed']].map(([k, n]) => '<div class="stat"><b>' + (c[k] || 0) + '</b><span>' + n + '</span></div>').join('') + '</div>' +
+    (S.state.blocker ? '<div class="fix"><b>Last run:</b> ' + esc(S.state.blocker) + '</div>' : '') +
     (last ? '<p class="h">Last run ' + esc(fmt(last.started)) + ': ' + esc(last.summary || '') + '</p>' : '') + '</div>' +
     '<div class="card"><h2>Open jobs (' + q.length + ')</h2>' + (q.length ? q.map(jobRow).join('') : '<p class="h">Nothing waiting.</p>') + '</div>';
 }
@@ -289,7 +336,9 @@ async function upload(input, key) {
   S.bank.profile[key] = name;
 }
 async function saveAnswers() {
-  try { readProfile(); S.bank.answers = readRules(); await upload($('f_resume'), 'resume_file'); await upload($('f_cover'), 'cover_letter_file'); await saveBank('dashboard: profile and answers'); render(); toast('Saved'); }
+  try { readProfile(); S.bank.answers = readRules(); await upload($('f_resume'), 'resume_file'); await upload($('f_cover'), 'cover_letter_file'); await saveBank('dashboard: profile and answers'); render();
+    const p = S.bank.profile, m = [!p.email && 'email', !p.resume_file && 'resume', !p.phone && 'phone'].filter(Boolean);
+    m.length ? toast('Saved, but still missing: ' + m.join(', '), true) : toast('Saved'); }
   catch (e) { toast(e.message, true); }
 }
 async function delExact(k) { delete S.bank.exact[k]; try { await saveBank(); render(); } catch (e) { toast(e.message, true); } }
@@ -370,13 +419,14 @@ function viewSettings() {
     '<label><input type="checkbox" id="s_on" style="width:auto"' + ck('schedule_enabled') + '> Daily automatic run is on</label>' +
     '<label><input type="checkbox" id="s_sub" style="width:auto"' + ck('auto_submit') + '> Submit automatically when every required field is answered (off = fill only, as a test)</label>' +
     '<label>Sites to never automate (comma separated)</label><input id="s_manual" value="' + esc(s.manual_sites || '') + '">' +
+    '<label>Extra apply-button words (comma separated). Add the exact button text if a site uses wording I did not recognise.</label><input id="s_entry" value="' + esc(s.entry_words || '') + '" placeholder="e.g. Start apply now, Candidatar-se">' +
     '<p class="h">GitHub can start a scheduled run up to an hour late.</p><div class="row"><button class="btn" onclick="saveSettings()">Save settings</button></div></div>' +
     '<div class="card"><h2>This device</h2><p class="h">Connected to ' + esc(cfg.repo) + '</p><label>Vault key</label><input id="s_vault" type="password" value="' + esc(cfg.vault) + '">' +
     '<div class="row"><button class="btn s" onclick="cfg.vault=$(\'s_vault\').value;localStorage.setItem(\'jobpilot_cfg\',JSON.stringify(cfg));S.vault=null;S.vaultErr=false;toast(\'Vault key saved on this device\')">Save vault key</button><button class="btn x" onclick="disconnect()">Disconnect this device</button></div></div>';
 }
 async function saveSettings() {
   try {
-    Object.assign(S.settings, { daily_cap: Math.max(1, +$('s_cap').value || 10), max_attempts: Math.max(1, +$('s_att').value || 2), schedule_enabled: $('s_on').checked, auto_submit: $('s_sub').checked, manual_sites: $('s_manual').value.trim() });
+    Object.assign(S.settings, { daily_cap: Math.max(1, +$('s_cap').value || 10), max_attempts: Math.max(1, +$('s_att').value || 2), schedule_enabled: $('s_on').checked, auto_submit: $('s_sub').checked, manual_sites: $('s_manual').value.trim(), entry_words: $('s_entry').value.trim() });
     S.settingsSha = await putFile('data/settings.json', b64e(JSON.stringify(S.settings, null, 1)), S.settingsSha, 'dashboard: settings');
     const t = $('s_time').value;
     if (t && cronInfo && cronInfo.text) {
